@@ -1,0 +1,26 @@
+{
+  "cluster": "meeting-cluster",
+  "service": "meeting-service",
+  "forceNewDeployment": true,
+  "deploymentConfiguration": {
+    "strategy": "ROLLING",
+    "minimumHealthyPercent": 100,
+    "maximumPercent": 200,
+    "deploymentCircuitBreaker": {
+      "enable": false,
+      "rollback": false
+    }
+  },
+  "loadBalancers": [
+    {
+      "targetGroupArn": "arn:aws:elasticloadbalancing:ap-northeast-2:324037277589:targetgroup/meeting-web-blue/3a4b074b39df5056",
+      "containerName": "web",
+      "containerPort": 8080,
+      "advancedConfiguration": {
+        "alternateTargetGroupArn": "arn:aws:elasticloadbalancing:ap-northeast-2:324037277589:targetgroup/meeting-web-green/4290c17b064294a8",
+        "productionListenerRule": "arn:aws:elasticloadbalancing:ap-northeast-2:324037277589:listener-rule/app/meeting-alb/301a7c9b57976d7d/e798d7b3662f3417/22231fae535039f3",
+        "roleArn": "arn:aws:iam::324037277589:role/meeting-ecs-lb-control"
+      }
+    }
+  ]
+}

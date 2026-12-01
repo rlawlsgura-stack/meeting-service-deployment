@@ -2,6 +2,8 @@
 .env
 .env.*
 !.env.example
+/task-definition.json
+/release-02-task-definition.json
 
 # Python 설치 환경과 자동 생성 캐시
 .venv/

@@ -1,0 +1,20 @@
+[
+  {
+    "Type": "forward",
+    "ForwardConfig": {
+      "TargetGroups": [
+        {
+          "TargetGroupArn": "arn:aws:elasticloadbalancing:ap-northeast-2:324037277589:targetgroup/meeting-web-blue/3a4b074b39df5056",
+          "Weight": 100
+        },
+        {
+          "TargetGroupArn": "arn:aws:elasticloadbalancing:ap-northeast-2:324037277589:targetgroup/meeting-web-green/4290c17b064294a8",
+          "Weight": 0
+        }
+      ],
+      "TargetGroupStickinessConfig": {
+        "Enabled": false
+      }
+    }
+  }
+]
