@@ -12,6 +12,11 @@ on:
         required: true
         default: false
         type: boolean
+      deploy_ec2:
+        description: Deploy the published images to the EC2 service
+        required: true
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -123,3 +128,97 @@ jobs:
         run: |
           docker build --platform linux/amd64 -f frontend/Dockerfile -t "$REGISTRY/meeting-web:$IMAGE_TAG" .
           docker push "$REGISTRY/meeting-web:$IMAGE_TAG"
+
+  deploy:
+    needs: [verify, publish]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_images && inputs.deploy_ec2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      id-token: write
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6.3.1
+        with:
+          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-session-name: GitHubActions-${{ github.run_id }}
+          allowed-account-ids: '324037277589'
+          mask-aws-account-id: true
+
+      - name: Deploy through Systems Manager
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          DEPLOY_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          INSTANCE_ID: i-05c2c90066ab3ce03
+        run: |
+          set -euo pipefail
+          aws --version
+
+          deploy_script=$(cat <<'SCRIPT'
+          set -eu
+          cd /home/ubuntu/meeting-service-deployment
+
+          old_tag=$(sed -n 's/^IMAGE_TAG=//p' .env.deploy)
+          test "$(grep -c '^IMAGE_TAG=' .env.deploy)" -eq 1
+          test -n "$old_tag"
+          case "$old_tag" in *[!A-Za-z0-9._-]*) echo 'Invalid current IMAGE_TAG' >&2; exit 1;; esac
+          sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=__DEPLOY_TAG__/' .env.deploy
+          chmod 600 .env.deploy
+
+          registry=324037277589.dkr.ecr.ap-northeast-2.amazonaws.com
+          rollback() {
+            result=$?
+            sudo docker logout "$registry" >/dev/null 2>&1 || true
+            if [ "$result" -ne 0 ]; then
+              sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=$old_tag/" .env.deploy
+              chmod 600 .env.deploy
+              sudo docker compose --env-file .env.deploy -f compose.https.yaml up -d --wait --wait-timeout 120 api web || true
+            fi
+            exit "$result"
+          }
+          trap rollback EXIT
+
+          password=$(aws ecr get-login-password --region ap-northeast-2)
+          printf '%s' "$password" | sudo docker login --username AWS --password-stdin "$registry"
+          unset password
+          sudo docker compose --env-file .env.deploy -f compose.https.yaml pull api web
+          sudo docker compose --env-file .env.deploy -f compose.https.yaml up -d --wait --wait-timeout 120 api web
+          curl --fail --silent --show-error https://s04.blimu-lab.com/api/health
+          curl --fail --silent --show-error https://s04.blimu-lab.com/api/version
+          printf '\nDEPLOYED_TAG=%s\n' '__DEPLOY_TAG__'
+          SCRIPT
+          )
+          deploy_script="${deploy_script//__DEPLOY_TAG__/$DEPLOY_TAG}"
+          parameters=$(jq -cn --arg command "$deploy_script" '{commands: [$command]}')
+          command_id=$(aws ssm send-command \
+            --region "$AWS_REGION" \
+            --document-name AWS-RunShellScript \
+            --instance-ids "$INSTANCE_ID" \
+            --parameters "$parameters" \
+            --comment "Deploy $DEPLOY_TAG" \
+            --query 'Command.CommandId' \
+            --output text)
+          echo "SSM command submitted: $command_id"
+
+          for _ in $(seq 1 120); do
+            status=$(aws ssm get-command-invocation \
+              --region "$AWS_REGION" \
+              --command-id "$command_id" \
+              --instance-id "$INSTANCE_ID" \
+              --query Status \
+              --output text 2>/dev/null || true)
+            case "$status" in
+              Success)
+                aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$command_id" --instance-id "$INSTANCE_ID" --query StandardOutputContent --output text
+                exit 0
+                ;;
+              Failed|TimedOut|Cancelled|Cancelling)
+                aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$command_id" --instance-id "$INSTANCE_ID" --query '{status:Status,stdout:StandardOutputContent,stderr:StandardErrorContent}' --output json
+                exit 1
+                ;;
+            esac
+            sleep 5
+          done
+          echo "SSM deployment command timed out: $command_id"
+          exit 1
